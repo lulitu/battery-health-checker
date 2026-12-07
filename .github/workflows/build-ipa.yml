@@ -1,0 +1,56 @@
+name: Build unsigned IPA
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Show Xcode version
+        run: |
+          xcodebuild -version
+          xcodebuild -showsdks | head -20
+
+      - name: Build (no signing)
+        run: |
+          set -e
+          xcodebuild \
+            -project BatteryHealthChecker.xcodeproj \
+            -scheme BatteryHealthChecker \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_ENTITLEMENTS="" \
+            AD_HOC_CODE_SIGNING_ALLOWED=YES
+          ls -R build/Build/Products/Release-iphoneos/
+
+      - name: Package unsigned IPA
+        run: |
+          set -e
+          APP_PATH=$(find build/Build/Products/Release-iphoneos -maxdepth 1 -name "*.app" | head -1)
+          echo "App: $APP_PATH"
+          codesign --remove-signature "$APP_PATH" || true
+          rm -rf Payload
+          mkdir -p Payload
+          cp -r "$APP_PATH" Payload/
+          rm -rf Payload/*.app/_CodeSignature || true
+          zip -r BatteryHealthChecker-unsigned.ipa Payload
+          ls -lh BatteryHealthChecker-unsigned.ipa
+          unzip -l BatteryHealthChecker-unsigned.ipa | head -30
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: BatteryHealthChecker-unsigned-ipa
+          path: BatteryHealthChecker-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 30
