@@ -1,0 +1,254 @@
+import SwiftUI
+import UIKit
+import UniformTypeIdentifiers
+
+struct ContentView: View {
+    @State private var battery: BatteryData? = nil
+    @State private var message: String = "点“重新读取”试试能不能直接读到。如果读不到，请导入分析日志文件，那条路最稳。"
+    @State private var showFilePicker = false
+    @State private var showManual = false
+    @State private var manualDesign = "3200"
+    @State private var manualEffective = ""
+    @State private var batteryLevel: Float = -1
+    @State private var batteryState: UIDevice.BatteryState = .unknown
+
+    var body: some View {
+        NavigationView {
+            ScrollView {
+                VStack(spacing: 20) {
+                    // 大数字：健康度，精确到小数点后两位
+                    VStack(spacing: 6) {
+                        Text("电池健康度")
+                            .font(.headline)
+                            .foregroundColor(.secondary)
+                        Text(battery?.healthText ?? "--.--%")
+                            .font(.system(size: 64, weight: .bold, design: .rounded))
+                            .foregroundColor(healthColor)
+                            .minimumScaleFactor(0.6)
+                            .lineLimit(1)
+                        Text("系统设置里只显示整数（比如 96%），这里是精确到小数点后两位的数")
+                            .font(.footnote)
+                            .foregroundColor(.secondary)
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal)
+                    }
+                    .padding(.top, 8)
+
+                    // 数字卡片
+                    LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 12) {
+                        infoCard(title: "设计容量", value: mAhText(battery?.designCapacity), unit: "mAh")
+                        infoCard(title: "实际最大容量", value: mAhText(battery?.effectiveMaxCapacity), unit: "mAh")
+                        infoCard(title: "循环次数", value: battery?.cycleCount.map { "\($0)" } ?? "—", unit: "次")
+                        infoCard(title: "当前电量", value: batteryLevelText, unit: chargingText)
+                    }
+
+                    // 其他信息
+                    VStack(alignment: .leading, spacing: 8) {
+                        row(title: "数据来源", value: battery?.source ?? "还没有读到数据")
+                        row(title: "制造日期", value: battery?.manufactureDate ?? "—")
+                        row(title: "首次使用", value: battery?.firstUseDate ?? "—")
+                        row(title: "机型参考", value: "iPhone 14 Pro 设计容量默认 3200 mAh")
+                    }
+                    .padding()
+                    .background(Color(.secondarySystemBackground))
+                    .cornerRadius(12)
+
+                    // 操作按钮
+                    VStack(spacing: 10) {
+                        Button("重新读取") { refresh() }
+                            .buttonStyle(.borderedProminent)
+                            .frame(maxWidth: .infinity)
+                        Button("导入分析日志文件") { showFilePicker = true }
+                            .buttonStyle(.bordered)
+                            .frame(maxWidth: .infinity)
+                        Button("手动输入容量") { showManual = true }
+                            .buttonStyle(.bordered)
+                            .frame(maxWidth: .infinity)
+                    }
+
+                    Text(message)
+                        .font(.footnote)
+                        .foregroundColor(.secondary)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal)
+
+                    // 怎么拿到分析日志
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("怎么拿到分析日志文件？")
+                            .font(.headline)
+                        Text("1. 打开设置 → 隐私与安全性 → 分析与改进，把“共享 iPhone 分析”打开。\n2. 充着电连着 Wi-Fi 过一夜，第二天会生成新的日志。\n3. 回到分析与改进 → 分析数据，找到以 Analytics- 开头、日期最新的一份（不要带 Census 的那份），点右上角分享，存到文件里。\n4. 回到这个 App，点“导入分析日志文件”，选刚才那个文件就行。")
+                            .font(.footnote)
+                            .foregroundColor(.secondary)
+                    }
+                    .padding()
+                    .background(Color(.secondarySystemBackground))
+                    .cornerRadius(12)
+                }
+                .padding()
+            }
+            .navigationTitle("电池健康检查")
+            .navigationBarTitleDisplayMode(.inline)
+            .onAppear { refresh() }
+            .fileImporter(
+                isPresented: $showFilePicker,
+                allowedContentTypes: [.data, .json, .plainText],
+                allowsMultipleSelection: false
+            ) { result in
+                switch result {
+                case .success(let urls):
+                    guard let url = urls.first else { return }
+                    importAnalyticsFile(url: url)
+                case .failure(let error):
+                    message = "选文件失败：\(error.localizedDescription)"
+                }
+            }
+            .sheet(isPresented: $showManual) {
+                manualView
+            }
+        }
+    }
+
+    // MARK: - 手动输入
+
+    private var manualView: some View {
+        NavigationView {
+            Form {
+                Section(header: Text("填两个数就能算")) {
+                    TextField("设计容量（mAh），iPhone 14 Pro 默认 3200", text: $manualDesign)
+                        .keyboardType(.numberPad)
+                    TextField("实际最大容量（mAh）", text: $manualEffective)
+                        .keyboardType(.numberPad)
+                    Text("健康度 = 实际最大容量 ÷ 设计容量 × 100%，精确到小数点后两位。")
+                        .font(.footnote)
+                        .foregroundColor(.secondary)
+                }
+                Section {
+                    Button("算出来") {
+                        let design = Int(manualDesign)
+                        let effective = Int(manualEffective)
+                        guard let d = design, d > 0, let e = effective, e > 0 else {
+                            message = "请把两个容量都填成数字，设计容量不能是 0。"
+                            showManual = false
+                            return
+                        }
+                        battery = BatteryData(
+                            designCapacity: d,
+                            effectiveMaxCapacity: e,
+                            cycleCount: battery?.cycleCount,
+                            manufactureDate: battery?.manufactureDate,
+                            firstUseDate: battery?.firstUseDate,
+                            source: "手动输入"
+                        )
+                        message = "已用你填的数算出健康度：\(battery?.healthText ?? "")"
+                        showManual = false
+                    }
+                    Button("取消", role: .cancel) { showManual = false }
+                }
+            }
+            .navigationTitle("手动输入")
+            .navigationBarTitleDisplayMode(.inline)
+        }
+    }
+
+    // MARK: - 读取
+
+    private func refresh() {
+        UIDevice.current.isBatteryMonitoringEnabled = true
+        batteryLevel = UIDevice.current.batteryLevel
+        batteryState = UIDevice.current.batteryState
+
+        if let data = BatteryReader.readViaUIDevice() {
+            // 自动读取到了，但如果只有一半数据，就补一个默认设计容量
+            var fixed = data
+            if fixed.designCapacity == nil {
+                fixed.designCapacity = defaultDesignCapacityFor14Pro
+            }
+            battery = fixed
+            if let h = fixed.healthPercent {
+                message = "自动读取成功，健康度是 \(String(format: "%.2f%%", h))，数据来源：自动读取。"
+            } else {
+                message = "自动读取到了部分数据，但还缺一个容量，算不出精确健康度。请导入分析日志文件。"
+            }
+        } else {
+            message = "自动读取失败，iOS 27 上这个办法很可能被系统拦住了。这是正常的，请点“导入分析日志文件”，那条路最稳。"
+        }
+    }
+
+    private func importAnalyticsFile(url: URL) {
+        // 沙盒外面的文件要先申请访问权限
+        let ok = url.startAccessingSecurityScopedResource()
+        defer { if ok { url.stopAccessingSecurityScopedResource() } }
+        guard let data = try? Data(contentsOf: url),
+              let parsed = AnalyticsParser.parse(data: data) else {
+            message = "这个文件里没有找到电池数据。请确认你选的是以 Analytics- 开头的那份，不是带 Census 的那份。"
+            return
+        }
+        var fixed = parsed
+        if fixed.designCapacity == nil {
+            fixed.designCapacity = defaultDesignCapacityFor14Pro
+        }
+        battery = fixed
+        if let h = fixed.healthPercent {
+            message = "已从分析日志算出健康度：\(String(format: "%.2f%%", h))，循环次数：\(fixed.cycleCount.map { "\($0)" } ?? "未知")。"
+        } else {
+            message = "日志里找到了循环次数，但还缺容量数据，算不出健康度。请试试日期更新的一份日志。"
+        }
+        // 顺便刷新一下当前电量
+        UIDevice.current.isBatteryMonitoringEnabled = true
+        batteryLevel = UIDevice.current.batteryLevel
+        batteryState = UIDevice.current.batteryState
+    }
+
+    // MARK: - 小组件
+
+    private func infoCard(title: String, value: String, unit: String) -> some View {
+        VStack(spacing: 4) {
+            Text(title)
+                .font(.subheadline)
+                .foregroundColor(.secondary)
+            Text(value)
+                .font(.title2)
+                .bold()
+            Text(unit)
+                .font(.caption)
+                .foregroundColor(.secondary)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 12)
+        .background(Color(.secondarySystemBackground))
+        .cornerRadius(12)
+    }
+
+    private func row(title: String, value: String) -> some View {
+        HStack {
+            Text(title).foregroundColor(.secondary)
+            Spacer()
+            Text(value).multilineTextAlignment(.trailing)
+        }
+        .font(.subheadline)
+    }
+
+    private func mAhText(_ v: Int?) -> String {
+        v.map { "\($0)" } ?? "—"
+    }
+
+    private var batteryLevelText: String {
+        batteryLevel < 0 ? "—" : "\(Int(batteryLevel * 100))"
+    }
+
+    private var chargingText: String {
+        switch batteryState {
+        case .charging: return "充电中"
+        case .full: return "已充满"
+        case .unplugged: return "未充电"
+        default: return "%"
+        }
+    }
+
+    private var healthColor: Color {
+        guard let h = battery?.healthPercent else { return .primary }
+        if h >= 90 { return .green }
+        if h >= 80 { return .orange }
+        return .red
+    }
+}
