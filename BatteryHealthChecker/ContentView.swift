@@ -4,7 +4,7 @@ import UniformTypeIdentifiers
 
 struct ContentView: View {
     @State private var battery: BatteryData? = nil
-    @State private var message: String = "点“重新读取”试试能不能直接读到。如果读不到，请导入分析日志文件，那条路最稳。"
+    @State private var message: String = "自动读取在 iOS 27 上不可用，请导入分析日志文件或手动输入，那两条路最稳。"
     @State private var showFilePicker = false
     @State private var showManual = false
     @State private var manualDesign = "3200"
@@ -220,12 +220,15 @@ struct ContentView: View {
     // MARK: - 读取
 
     private func refresh() {
-        UIDevice.current.isBatteryMonitoringEnabled = true
-        batteryLevel = UIDevice.current.batteryLevel
-        batteryState = UIDevice.current.batteryState
+        // 只用公开 API 读当前电量和充电状态，不碰任何私有 key。
+        let (level, state) = BatteryReader.currentLevel()
+        batteryLevel = level
+        batteryState = state
 
+        // 自动读取在 iOS 27 上已不可用：readViaUIDevice() 直接返回 nil，
+        // 不会闪退。不要在这里编假数。
         if let data = BatteryReader.readViaUIDevice() {
-            // 自动读取到了，但如果只有一半数据，就补一个默认设计容量
+            // 这条分支现在走不到，留着只是为了以后万一恢复了自动读取。
             var fixed = data
             if fixed.designCapacity == nil {
                 fixed.designCapacity = defaultDesignCapacityFor14Pro
@@ -237,7 +240,7 @@ struct ContentView: View {
                 message = "自动读取到了部分数据，但还缺一个容量，算不出精确健康度。请导入分析日志文件。"
             }
         } else {
-            message = "自动读取失败，iOS 27 上这个办法很可能被系统拦住了。这是正常的，请点“导入分析日志文件”，那条路最稳。"
+            message = "自动读取在 iOS 27 上不可用，请导入分析日志文件或手动输入。"
         }
     }
 
