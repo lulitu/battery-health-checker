@@ -16,25 +16,31 @@ struct ContentView: View {
         NavigationView {
             ScrollView {
                 VStack(spacing: 20) {
-                    // 大数字：健康度，精确到小数点后两位
-                    VStack(spacing: 6) {
-                        Text("电池健康度")
-                            .font(.headline)
-                            .foregroundColor(.secondary)
+                    // ===== 最上面：iPhone 14 Pro 的图 + 机型名 + 大数字 =====
+                    VStack(spacing: 10) {
+                        // 14 Pro 的样子：手绘的手机轮廓，上面是灵动岛（那个药丸）
+                        iPhone14ProImage()
+                        Text("iPhone 14 Pro")
+                            .font(.title3)
+                            .bold()
+                        // 大数字：健康度，精确到小数点后两位
                         Text(battery?.healthText ?? "--.--%")
-                            .font(.system(size: 64, weight: .bold, design: .rounded))
-                            .foregroundColor(healthColor)
-                            .minimumScaleFactor(0.6)
+                            .font(.system(size: 52, weight: .bold, design: .rounded))
+                            .foregroundColor(healthColor(for: battery))
                             .lineLimit(1)
-                        Text("系统设置里只显示整数（比如 96%），这里是精确到小数点后两位的数")
-                            .font(.footnote)
+                            .minimumScaleFactor(0.6)
+                        Text("系统只显示整数（比如 96%），这里精确到小数点后两位")
+                            .font(.caption)
                             .foregroundColor(.secondary)
                             .multilineTextAlignment(.center)
-                            .padding(.horizontal)
                     }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 16)
+                    .background(Color(.secondarySystemBackground))
+                    .cornerRadius(16)
                     .padding(.top, 8)
 
-                    // 数字卡片
+                    // ===== 详情：四张小卡片 =====
                     LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 12) {
                         infoCard(title: "设计容量", value: mAhText(battery?.designCapacity), unit: "mAh")
                         infoCard(title: "实际最大容量", value: mAhText(battery?.effectiveMaxCapacity), unit: "mAh")
@@ -42,7 +48,6 @@ struct ContentView: View {
                         infoCard(title: "当前电量", value: batteryLevelText, unit: chargingText)
                     }
 
-                    // 其他信息
                     VStack(alignment: .leading, spacing: 8) {
                         row(title: "数据来源", value: battery?.source ?? "还没有读到数据")
                         row(title: "制造日期", value: battery?.manufactureDate ?? "—")
@@ -53,7 +58,6 @@ struct ContentView: View {
                     .background(Color(.secondarySystemBackground))
                     .cornerRadius(12)
 
-                    // 操作按钮
                     VStack(spacing: 10) {
                         Button("重新读取") { refresh() }
                             .buttonStyle(.borderedProminent)
@@ -72,9 +76,9 @@ struct ContentView: View {
                         .multilineTextAlignment(.center)
                         .padding(.horizontal)
 
-                    // 怎么拿到分析日志
+                    // 怎么拿到手机分析日志
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("怎么拿到分析日志文件？")
+                        Text("怎么拿到手机分析日志文件？")
                             .font(.headline)
                         Text("1. 打开设置 → 隐私与安全性 → 分析与改进，把“共享 iPhone 分析”打开。\n2. 充着电连着 Wi-Fi 过一夜，第二天会生成新的日志。\n3. 回到分析与改进 → 分析数据，找到以 Analytics- 开头、日期最新的一份（不要带 Census 的那份），点右上角分享，存到文件里。\n4. 回到这个 App，点“导入分析日志文件”，选刚才那个文件就行。")
                             .font(.footnote)
@@ -106,6 +110,69 @@ struct ContentView: View {
                 manualView
             }
         }
+    }
+
+    // MARK: - iPhone 14 Pro 的图（手绘，不用图片文件）
+
+    /// 14 Pro 最好认的特征就是灵动岛：屏幕顶上中间那个黑色药丸。
+    /// 这里用系统形状画一个：深色钛金属边框 + 屏幕 + 灵动岛 + 侧边按键，
+    /// 再配一个 SF Symbols 的 iphone 小图标做点缀。
+    private func iPhone14ProImage() -> some View {
+        ZStack(alignment: .top) {
+            // 机身：圆角矩形，深色钛金属边框
+            RoundedRectangle(cornerRadius: 28)
+                .stroke(Color.primary.opacity(0.55), lineWidth: 3)
+                .background(
+                    RoundedRectangle(cornerRadius: 28)
+                        .fill(Color(.systemGray6))
+                )
+                .frame(width: 128, height: 256)
+            // 屏幕：比机身小一圈的圆角矩形
+            RoundedRectangle(cornerRadius: 22)
+                .fill(
+                    LinearGradient(
+                        colors: [Color.blue.opacity(0.45), Color.purple.opacity(0.35)],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                )
+                .frame(width: 114, height: 242)
+                .padding(.top, 7)
+            // 灵动岛：屏幕顶上中间的黑色药丸
+            Capsule()
+                .fill(Color.black)
+                .frame(width: 38, height: 12)
+                .padding(.top, 20)
+            // 屏幕中间：iphone 图标 + 锁屏时间样子
+            VStack(spacing: 6) {
+                Image(systemName: "iphone")
+                    .font(.system(size: 34))
+                    .foregroundColor(.white)
+                Text("14 Pro")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundColor(.white)
+            }
+            .padding(.top, 92)
+            // 左侧边按键：静音键 + 音量键
+            VStack(spacing: 10) {
+                RoundedRectangle(cornerRadius: 2)
+                    .fill(Color.primary.opacity(0.55))
+                    .frame(width: 3, height: 16)
+                RoundedRectangle(cornerRadius: 2)
+                    .fill(Color.primary.opacity(0.55))
+                    .frame(width: 3, height: 26)
+                RoundedRectangle(cornerRadius: 2)
+                    .fill(Color.primary.opacity(0.55))
+                    .frame(width: 3, height: 26)
+            }
+            .offset(x: -66, y: 56)
+            // 右侧边按键：电源键
+            RoundedRectangle(cornerRadius: 2)
+                .fill(Color.primary.opacity(0.55))
+                .frame(width: 3, height: 34)
+                .offset(x: 66, y: 72)
+        }
+        .frame(width: 136, height: 264)
     }
 
     // MARK: - 手动输入
@@ -245,8 +312,8 @@ struct ContentView: View {
         }
     }
 
-    private var healthColor: Color {
-        guard let h = battery?.healthPercent else { return .primary }
+    private func healthColor(for data: BatteryData?) -> Color {
+        guard let h = data?.healthPercent else { return .primary }
         if h >= 90 { return .green }
         if h >= 80 { return .orange }
         return .red
