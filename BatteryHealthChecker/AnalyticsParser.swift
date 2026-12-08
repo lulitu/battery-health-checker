@@ -10,26 +10,44 @@ import Foundation
 enum AnalyticsParser {
 
     static func parse(data: Data) -> BatteryData? {
-        guard let text = String(data: data, encoding: .utf8) else { return nil }
+        // 有些文件开头带 BOM（\uFEFF），直接按 UTF-8 解会把第一行弄坏，先去掉。
+        // 解不出来就按有损 UTF-8 解，宁可丢几个怪字符，也不要整份读不到。
+        var text = String(data: data, encoding: .utf8)
+            ?? String(decoding: data, as: UTF8.self)
+        if text.hasPrefix("\u{FEFF}") { text.removeFirst() }
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
 
         var flat: [String: Any] = [:]
         var manufactureDate: String? = nil
         var firstUseDate: String? = nil
 
-        for line in text.split(separator: "\n") {
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
-            guard trimmed.hasPrefix("{"),
-                  let lineData = trimmed.data(using: .utf8),
+        // 整份文件如果就是一个 JSON 对象（没有换行），先整份解析一次。
+        let whole = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if whole.hasPrefix("{"),
+           let wholeData = whole.data(using: .utf8),
+           let obj = try? JSONSerialization.jsonObject(with: wholeData) as? [String: Any] {
+            flatten(obj, into: &flat)
+        }
+
+        // 再按行解析（NDJSON，每行一个 JSON）。
+        // 行首可能有空格，行尾可能是 \r\n；有些行前面还有日志前缀，
+        // 所以从第一个 "{" 截到最后一个 "}" 再解析。
+        for rawLine in text.components(separatedBy: .newlines) {
+            let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
+            guard let start = trimmed.firstIndex(of: "{"),
+                  let end = trimmed.lastIndex(of: "}") , start <= end else { continue }
+            let jsonText = String(trimmed[start...end])
+            guard let lineData = jsonText.data(using: .utf8),
                   let obj = try? JSONSerialization.jsonObject(with: lineData) as? [String: Any] else {
                 continue
             }
             flatten(obj, into: &flat)
         }
 
-        let design = intValue(flat, keys: ["DesignCapacity"])
+        let design = intValue(flat, keys: ["DesignCapacity", "designCapacity", "DesignMaxCapacity"])
         // 优先用 NominalChargeCapacity，其次 MaximumFCC，再次 AppleRawMaxCapacity
-        let effective = intValue(flat, keys: ["NominalChargeCapacity", "MaximumFCC", "AppleRawMaxCapacity", "FullAvailableCapacity"])
-        let cycles = intValue(flat, keys: ["CycleCount"])
+        let effective = intValue(flat, keys: ["NominalChargeCapacity", "MaximumFCC", "AppleRawMaxCapacity", "FullAvailableCapacity", "MaximumCapacity", "CurrentMaxCapacity", "maximumFCC"])
+        let cycles = intValue(flat, keys: ["CycleCount", "cycleCount", "BatteryCycleCount", "Cycle_Count"])
 
         // 有些日志里日期是时间戳数字，这里只取字符串形式的
         manufactureDate = stringValue(flat, keys: ["ManufactureDate"])
