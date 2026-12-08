@@ -14,6 +14,15 @@ enum AnalyticsParser {
         // 解不出来就按有损 UTF-8 解，宁可丢几个怪字符，也不要整份读不到。
         var text = String(data: data, encoding: .utf8)
             ?? String(decoding: data, as: UTF8.self)
+        return parse(text: text)
+    }
+
+    /// 直接解析一段粘贴进来的日志文字（LiveContainer 里选不了文件时的备用路）。
+    /// 和 parse(data:) 用同一套找字段的逻辑：每行找 "{" 到 "}" 再解析，
+    /// 所以只粘贴几行跟电池有关的内容也能算。
+    static func parse(text: String) -> BatteryData? {
+        var text = text
+        // 文件开头可能带 BOM（\uFEFF），先去掉，不然第一行会解析失败。
         if text.hasPrefix("\u{FEFF}") { text.removeFirst() }
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
 
