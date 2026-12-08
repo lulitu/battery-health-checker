@@ -7,6 +7,13 @@ struct ContentView: View {
     @State private var message: String = "自动读取在 iOS 27 上不可用，请导入分析日志文件或手动输入，那两条路最稳。"
     @State private var showFilePicker = false
     @State private var showManual = false
+    // LiveContainer 专用：App 自己能看到的文件夹里找到的日志
+    @State private var showLCFiles = false
+    @State private var lcFiles: [URL] = []
+    @State private var lcScanMessage: String = ""
+    // 粘贴日志内容（文件实在选不到时的备用路）
+    @State private var showPaste = false
+    @State private var pasteText: String = ""
     @State private var manualDesign = "3200"
     @State private var manualEffective = ""
     @State private var batteryLevel: Float = -1
@@ -65,10 +72,38 @@ struct ContentView: View {
                         Button("导入分析日志文件") { showFilePicker = true }
                             .buttonStyle(.bordered)
                             .frame(maxWidth: .infinity)
+                        Text("上面这个“导入分析日志文件”是系统文件选择器，只有用 SideStore 直接装成独立 App 时才能用。装在 LiveContainer 里时选不到外面的文件，请用下面 LiveContainer 专用的办法。")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                            .multilineTextAlignment(.center)
                         Button("手动输入容量") { showManual = true }
                             .buttonStyle(.bordered)
                             .frame(maxWidth: .infinity)
                     }
+
+                    // ===== LiveContainer 专用导入 =====
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("装在 LiveContainer 里？用这里导入")
+                            .font(.headline)
+                        Text("在 LiveContainer 里打开时，App 只能看到自己的文件夹，看不到文件 App 里别的文件。所以要先把日志文件放进 App 能看到的地方，再点下面的按钮。")
+                            .font(.footnote)
+                            .foregroundColor(.secondary)
+                        Button("从 LiveContainer 导入日志") {
+                            scanForAnalyticsFiles()
+                            showLCFiles = true
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .frame(maxWidth: .infinity)
+                        Button("粘贴日志内容") { showPaste = true }
+                            .buttonStyle(.bordered)
+                            .frame(maxWidth: .infinity)
+                        Text("“粘贴日志内容”是最后的备用办法：文件怎么都选不到时，在文件 App 里打开日志文件，复制里面带 MaximumFCC、NominalChargeCapacity、CycleCount 那些字的几行，粘贴到这里也能算。")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    }
+                    .padding()
+                    .background(Color(.secondarySystemBackground))
+                    .cornerRadius(12)
 
                     Text(message)
                         .font(.footnote)
@@ -80,7 +115,13 @@ struct ContentView: View {
                     VStack(alignment: .leading, spacing: 6) {
                         Text("怎么拿到手机分析日志文件？")
                             .font(.headline)
-                        Text("1. 打开设置 → 隐私与安全性 → 分析与改进，把“共享 iPhone 分析”打开。\n2. 充着电连着 Wi-Fi 过一夜，第二天会生成新的日志。\n3. 回到分析与改进 → 分析数据，找到以 Analytics- 开头、日期最新的一份（不要带 Census 的那份），点右上角分享，存到文件里。\n4. 回到这个 App，点“导入分析日志文件”，选刚才那个文件就行。选文件时所有文件都能点，如果某个文件是灰的、点不了，退出重进一次再试。")
+                        Text("1. 打开设置 → 隐私与安全性 → 分析与改进，把“共享 iPhone 分析”打开。\n2. 充着电连着 Wi-Fi 过一夜，第二天会生成新的日志。\n3. 回到分析与改进 → 分析数据，找到以 Analytics- 开头、日期最新的一份（不要带 Census 的那份），点右上角分享，存到文件里。\n4. 如果是独立安装的 App：回到这个 App，点“导入分析日志文件”，选刚才那个文件就行。选文件时所有文件都能点，如果某个文件是灰的、点不了，退出重进一次再试。")
+                            .font(.footnote)
+                            .foregroundColor(.secondary)
+                        Text("在 LiveContainer 里怎么放文件？")
+                            .font(.headline)
+                            .padding(.top, 6)
+                        Text("1. 先在文件 App 里找到刚存好的 Analytics- 日志文件，长按它，点“拷贝”。\n2. 在文件 App 里打开“我的 iPhone → LiveContainer”文件夹，点进去，找到这个 App 自己的文件夹（名字和 App 有关，里面有个 Documents 文件夹），把文件粘贴进去。如果找不到 App 自己的文件夹，就粘贴到 LiveContainer 的 Documents 文件夹里。\n3. 回到这个 App，点“从 LiveContainer 导入日志”，能看到刚才放进去的文件，点一下就能算。\n4. 如果还是看不到文件：检查文件是不是还在 iCloud 上没下载完（图标上有小云朵就先点一下，等云朵没了再试）；或者用“粘贴日志内容”那个办法。")
                             .font(.footnote)
                             .foregroundColor(.secondary)
                     }
@@ -114,6 +155,12 @@ struct ContentView: View {
             }
             .sheet(isPresented: $showManual) {
                 manualView
+            }
+            .sheet(isPresented: $showLCFiles) {
+                lcFilesView
+            }
+            .sheet(isPresented: $showPaste) {
+                pasteView
             }
         }
     }
@@ -223,6 +270,83 @@ struct ContentView: View {
         }
     }
 
+    // MARK: - LiveContainer 专用：列出 App 自己能看到的日志文件
+
+    private var lcFilesView: some View {
+        NavigationView {
+            List {
+                if !lcScanMessage.isEmpty {
+                    Text(lcScanMessage)
+                        .font(.footnote)
+                        .foregroundColor(.secondary)
+                }
+                if lcFiles.isEmpty {
+                    Text("这里没有找到 Analytics- 日志文件。\n\n请先按下面“在 LiveContainer 里怎么放文件？”的办法，把日志文件拷贝到 LiveContainer 的文件夹里，再点一次“从 LiveContainer 导入日志”。也可以关掉这里，改用“粘贴日志内容”。")
+                        .font(.footnote)
+                        .foregroundColor(.secondary)
+                }
+                ForEach(lcFiles, id: \.path) { url in
+                    Button(url.lastPathComponent) {
+                        showLCFiles = false
+                        importAnalyticsFile(url: url)
+                    }
+                }
+                Button("重新找一遍") { scanForAnalyticsFiles() }
+                    .font(.footnote)
+            }
+            .navigationTitle("LiveContainer 里的日志")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭") { showLCFiles = false }
+                }
+            }
+        }
+    }
+
+    // MARK: - 粘贴日志内容（文件实在选不到时的备用路）
+
+    private var pasteView: some View {
+        NavigationView {
+            Form {
+                Section(header: Text("把日志里跟电池有关的那几行粘贴进来")) {
+                    Text("在文件 App 里打开 Analytics- 日志文件，找到带 MaximumFCC、NominalChargeCapacity、CycleCount 这些字的行，复制几行粘贴到下面。不用全粘，粘几行有用的就行。")
+                        .font(.footnote)
+                        .foregroundColor(.secondary)
+                    TextEditor(text: $pasteText)
+                        .frame(minHeight: 200)
+                        .font(.system(.body, design: .monospaced))
+                }
+                Section {
+                    Button("算出来") {
+                        let text = pasteText
+                        showPaste = false
+                        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                            message = "粘贴框是空的，先把日志里那几行复制过来再点“算出来”。"
+                            return
+                        }
+                        guard var parsed = AnalyticsParser.parse(text: text) else {
+                            message = "粘贴的内容里没有找到电池数据。请确认粘的是带 MaximumFCC、NominalChargeCapacity 或 CycleCount 的行；如果只粘了一两行不全，多粘几行再试一次。"
+                            return
+                        }
+                        if parsed.designCapacity == nil {
+                            parsed.designCapacity = defaultDesignCapacityFor14Pro
+                        }
+                        battery = parsed
+                        if let h = parsed.healthPercent {
+                            message = "已从粘贴的内容算出健康度：\(String(format: "%.2f%%", h))，循环次数：\(parsed.cycleCount.map { "\($0)" } ?? "未知")。"
+                        } else {
+                            message = "粘贴的内容里找到了循环次数，但还缺容量数据，算不出健康度。请多粘几行带 MaximumFCC 或 NominalChargeCapacity 的内容。"
+                        }
+                    }
+                    Button("取消", role: .cancel) { showPaste = false }
+                }
+            }
+            .navigationTitle("粘贴日志内容")
+            .navigationBarTitleDisplayMode(.inline)
+        }
+    }
+
     // MARK: - 读取
 
     private func refresh() {
@@ -247,6 +371,86 @@ struct ContentView: View {
             }
         } else {
             message = "自动读取在 iOS 27 上不可用，请导入分析日志文件或手动输入。"
+        }
+    }
+
+    // MARK: - LiveContainer 专用：找 App 自己能看到的日志文件
+    //
+    // 为什么要多这一路：装在 LiveContainer 里时，App 是访客 App，
+    // 系统文件选择器（.fileImporter）打不开外面的文件 App，
+    // 所以“导入分析日志文件”那个按钮在 LiveContainer 里点不了文件。
+    // 但 App 自己的 Documents 文件夹它是一定能读到的，
+    // 只要用户先在文件 App 里把日志文件拷贝到 LiveContainer 的文件夹里，
+    // 这里就能直接列出来、点一下解析，不用经过系统文件选择器。
+    // 免费 Apple ID 只能装 3 个侧载 App、10 个 App ID，
+    // LiveContainer 里装访客 App 不占这个名额，所以用户不想用
+    // SideStore 直接装，这一路就是为他留的。
+
+    /// LiveContainer 里一个访客 App 能读到的文件夹。
+    /// 按顺序试：自己的 Documents、Library、以及 Documents 旁边的
+    /// LiveContainer 共享文件夹（如果系统放行的话）。
+    private func lcCandidateDirectories() -> [URL] {
+        var dirs: [URL] = []
+        let fm = FileManager.default
+        if let doc = fm.urls(for: .documentDirectory, in: .userDomainMask).first {
+            dirs.append(doc)
+            // Documents 的父目录下有时能看到 LiveContainer 的共享区
+            dirs.append(doc.deletingLastPathComponent())
+        }
+        if let lib = fm.urls(for: .libraryDirectory, in: .userDomainMask).first {
+            dirs.append(lib)
+        }
+        // LiveContainer 常用的共享文件夹名，存在就顺便找找
+        if let doc = fm.urls(for: .documentDirectory, in: .userDomainMask).first {
+            for name in ["LiveContainer", "Shared", "Inbox"] {
+                dirs.append(doc.appendingPathComponent(name))
+            }
+        }
+        return dirs
+    }
+
+    /// 在上面那些文件夹里（最多往下翻 3 层）找 Analytics- 开头的日志文件。
+    /// 带 Census 的那份没有电池数据，排在后面；不带 Census 的排在前面。
+    private func scanForAnalyticsFiles() {
+        var found: [URL] = []
+        var seen = Set<String>()
+        var checked: [String] = []
+        let fm = FileManager.default
+        for dir in lcCandidateDirectories() {
+            guard let enumerator = fm.enumerator(
+                at: dir,
+                includingPropertiesForKeys: [.isRegularFileKey],
+                options: [.skipsHiddenFiles, .skipsPackageDescendants]
+            ) else { continue }
+            var depth = 0
+            for case let url as URL in enumerator {
+                // 控制一下翻的深度，别把整个沙盒翻个遍
+                let relative = url.path.replacingOccurrences(of: dir.path, with: "")
+                depth = relative.components(separatedBy: "/").count
+                if depth > 4 { continue }
+                let name = url.lastPathComponent
+                guard name.hasPrefix("Analytics-"),
+                      name.contains(".ips"),
+                      !seen.contains(url.path) else { continue }
+                var isDir: ObjCBool = false
+                guard fm.fileExists(atPath: url.path, isDirectory: &isDir), !isDir.boolValue else { continue }
+                seen.insert(url.path)
+                found.append(url)
+            }
+            checked.append(dir.lastPathComponent)
+        }
+        // 不带 Census 的在前，带 Census 的在后；同组里按文件名倒序（日期新的在前）
+        found.sort {
+            let aCensus = $0.lastPathComponent.contains("Census")
+            let bCensus = $1.lastPathComponent.contains("Census")
+            if aCensus != bCensus { return !aCensus }
+            return $0.lastPathComponent > $1.lastPathComponent
+        }
+        lcFiles = found
+        if found.isEmpty {
+            lcScanMessage = "找了一圈，没找到 Analytics- 日志文件。查过的文件夹：\(checked.joined(separator: "、"))。请先把日志文件拷贝到 LiveContainer 的文件夹里再试一次。"
+        } else {
+            lcScanMessage = "找到了 \(found.count) 份，日期新的在前面，点一份就能算。带 Census 的那份没有电池数据，尽量别选它。"
         }
     }
 
