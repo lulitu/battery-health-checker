@@ -80,7 +80,7 @@ struct ContentView: View {
                     VStack(alignment: .leading, spacing: 6) {
                         Text("怎么拿到手机分析日志文件？")
                             .font(.headline)
-                        Text("1. 打开设置 → 隐私与安全性 → 分析与改进，把“共享 iPhone 分析”打开。\n2. 充着电连着 Wi-Fi 过一夜，第二天会生成新的日志。\n3. 回到分析与改进 → 分析数据，找到以 Analytics- 开头、日期最新的一份（不要带 Census 的那份），点右上角分享，存到文件里。\n4. 回到这个 App，点“导入分析日志文件”，选刚才那个文件就行。")
+                        Text("1. 打开设置 → 隐私与安全性 → 分析与改进，把“共享 iPhone 分析”打开。\n2. 充着电连着 Wi-Fi 过一夜，第二天会生成新的日志。\n3. 回到分析与改进 → 分析数据，找到以 Analytics- 开头、日期最新的一份（不要带 Census 的那份），点右上角分享，存到文件里。\n4. 回到这个 App，点“导入分析日志文件”，选刚才那个文件就行。选文件时所有文件都能点，如果某个文件是灰的、点不了，退出重进一次再试。")
                             .font(.footnote)
                             .foregroundColor(.secondary)
                     }
@@ -95,7 +95,13 @@ struct ContentView: View {
             .onAppear { refresh() }
             .fileImporter(
                 isPresented: $showFilePicker,
-                allowedContentTypes: [.data, .json, .plainText],
+                // 关键修复：之前用 [.data, .json, .plainText]，.ips.ca.synced
+                // 这种没有标准类型的文件在 iOS 27 的文件选择器里会被置灰、点不了。
+                // .item 是所有文件的基类，用它才能让所有文件都可选，
+                // 包括 .ips、.synced、.ips.ca.synced 和没有扩展名的日志文件。
+                // 选错了文件（比如带 Census 的那份）也不会闪退，
+                // 解析那一步会给出中文提示。
+                allowedContentTypes: [.item],
                 allowsMultipleSelection: false
             ) { result in
                 switch result {
@@ -245,12 +251,35 @@ struct ContentView: View {
     }
 
     private func importAnalyticsFile(url: URL) {
+        // 文件名里带 Census 的那份没有电池数据，提前告诉用户，避免白算一场。
+        if url.lastPathComponent.contains("Census") {
+            message = "你选的是带 Census 的那份，里面没有电池数据。请选以 Analytics- 开头、后面没有 Census 的那份，日期最新的那份。"
+            return
+        }
         // 沙盒外面的文件要先申请访问权限
         let ok = url.startAccessingSecurityScopedResource()
         defer { if ok { url.stopAccessingSecurityScopedResource() } }
-        guard let data = try? Data(contentsOf: url),
-              let parsed = AnalyticsParser.parse(data: data) else {
-            message = "这个文件里没有找到电池数据。请确认你选的是以 Analytics- 开头的那份，不是带 Census 的那份。"
+        // 先读一次；如果文件还在 iCloud 上没下载完、直接读会失败，
+        // 再用 NSFileCoordinator 协调读一次。
+        var data: Data? = try? Data(contentsOf: url)
+        if data == nil {
+            var coordinatedData: Data?
+            var coordinatedError: NSError?
+            NSFileCoordinator().coordinate(readingItemAt: url, options: [], error: &coordinatedError) { coordinatedURL in
+                coordinatedData = try? Data(contentsOf: coordinatedURL)
+            }
+            data = coordinatedData
+        }
+        guard let fileData = data else {
+            message = "读不到这个文件。可能它还在 iCloud 上没下载完，或者文件被移走了。请先在文件 App 里点一下这个文件，等它下载完（图标上没有云朵了），再回到这里重新选一次。"
+            return
+        }
+        if fileData.isEmpty {
+            message = "这个文件是空的（0 字节），里面没有数据。请重新从“分析数据”里分享一份新的 Analytics- 日志文件。"
+            return
+        }
+        guard let parsed = AnalyticsParser.parse(data: fileData) else {
+            message = "这个文件里没有找到电池数据。请确认你选的是以 Analytics- 开头、日期最新的一份，不是带 Census 的那份；如果刚开分析数据不满一夜，日志里可能还没有电池数据，明早再试一次。"
             return
         }
         var fixed = parsed
