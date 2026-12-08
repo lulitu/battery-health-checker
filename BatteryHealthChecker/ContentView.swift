@@ -11,6 +11,11 @@ struct ContentView: View {
     @State private var showLCFiles = false
     @State private var lcFiles: [URL] = []
     @State private var lcScanMessage: String = ""
+    // 正在后台读/解析大文件时，显示“正在读取…”而不是卡住没反应。
+    // 31 MB 的日志在主线程读加解析要卡几十秒，用户会以为点了没反应。
+    @State private var isImporting = false
+    @State private var lcImportMessage: String = ""
+    @State private var importingFileName: String = ""
     // 粘贴日志内容（文件实在选不到时的备用路）
     @State private var showPaste = false
     @State private var pasteText: String = ""
@@ -121,7 +126,7 @@ struct ContentView: View {
                         Text("在 LiveContainer 里怎么放文件？")
                             .font(.headline)
                             .padding(.top, 6)
-                        Text("1. 先在文件 App 里找到刚存好的 Analytics- 日志文件，长按它，点“拷贝”。\n2. 在文件 App 里打开“我的 iPhone → LiveContainer”文件夹，点进去，找到这个 App 自己的文件夹（名字和 App 有关，里面有个 Documents 文件夹），把文件粘贴进去。如果找不到 App 自己的文件夹，就粘贴到 LiveContainer 的 Documents 文件夹里。\n3. 回到这个 App，点“从 LiveContainer 导入日志”，能看到刚才放进去的文件，点一下就能算。\n4. 如果还是看不到文件：检查文件是不是还在 iCloud 上没下载完（图标上有小云朵就先点一下，等云朵没了再试）；或者用“粘贴日志内容”那个办法。")
+                        Text("1. 先在文件 App 里找到刚存好的 Analytics- 日志文件，长按它，点“拷贝”。\n2. 在文件 App 里打开“我的 iPhone → LiveContainer”文件夹，点进去，找到这个 App 自己的文件夹（名字和 App 有关，里面有个 Documents 文件夹），把文件粘贴进去。如果找不到 App 自己的文件夹，就粘贴到 LiveContainer 的 Documents 文件夹里。\n3. 回到这个 App，点“从 LiveContainer 导入日志”，能看到刚才放进去的文件，点一下就能算。文件有 30 MB 左右，点下去后要读几秒，页面上会显示“正在读取…”，别急着退出。\n4. 如果还是看不到文件：检查文件是不是还在 iCloud 上没下载完（图标上有小云朵就先点一下，等云朵没了再试）；或者用“粘贴日志内容”那个办法。")
                             .font(.footnote)
                             .foregroundColor(.secondary)
                     }
@@ -280,19 +285,46 @@ struct ContentView: View {
                         .font(.footnote)
                         .foregroundColor(.secondary)
                 }
-                if lcFiles.isEmpty {
+                // 正在读大文件时：留在本页显示进度，不要先关掉，
+                // 否则点了半天主页也没动静，像点了没反应。
+                if isImporting {
+                    VStack(alignment: .leading, spacing: 8) {
+                        ProgressView()
+                        Text("正在读取 \(importingFileName)，请稍等…")
+                            .font(.footnote)
+                        Text("这份文件有 30 MB 左右，读完要几秒，别急着退出。")
+                            .font(.footnote)
+                            .foregroundColor(.secondary)
+                    }
+                }
+                if !lcImportMessage.isEmpty {
+                    Text(lcImportMessage)
+                        .font(.footnote)
+                        .foregroundColor(.secondary)
+                }
+                if lcFiles.isEmpty && !isImporting {
                     Text("这里没有找到 Analytics- 日志文件。\n\n请先按下面“在 LiveContainer 里怎么放文件？”的办法，把日志文件拷贝到 LiveContainer 的文件夹里，再点一次“从 LiveContainer 导入日志”。也可以关掉这里，改用“粘贴日志内容”。")
                         .font(.footnote)
                         .foregroundColor(.secondary)
                 }
                 ForEach(lcFiles, id: \.path) { url in
-                    Button(url.lastPathComponent) {
-                        showLCFiles = false
-                        importAnalyticsFile(url: url)
+                    Button {
+                        // 注意：这里不要先关掉本页。读文件和解析都在后台做，
+                        // 算完了才关；算不出来也留在这里显示原因。
+                        importAnalyticsFile(url: url, fromLC: true)
+                    } label: {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(url.lastPathComponent)
+                            Text(fileSizeText(url))
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                        }
                     }
+                    .disabled(isImporting)
                 }
                 Button("重新找一遍") { scanForAnalyticsFiles() }
                     .font(.footnote)
+                    .disabled(isImporting)
             }
             .navigationTitle("LiveContainer 里的日志")
             .navigationBarTitleDisplayMode(.inline)
@@ -325,8 +357,9 @@ struct ContentView: View {
                             message = "粘贴框是空的，先把日志里那几行复制过来再点“算出来”。"
                             return
                         }
-                        guard var parsed = AnalyticsParser.parse(text: text) else {
-                            message = "粘贴的内容里没有找到电池数据。请确认粘的是带 MaximumFCC、NominalChargeCapacity 或 CycleCount 的行；如果只粘了一两行不全，多粘几行再试一次。"
+                        let (parsedOpt, diagnostic) = AnalyticsParser.parseWithDiagnostic(text: text)
+                        guard var parsed = parsedOpt else {
+                            message = "粘贴的内容里没有找到电池数据。\(diagnostic.reason)请确认粘的是带 MaximumFCC、NominalChargeCapacity 或 CycleCount 的行；如果只粘了一两行不全，多粘几行再试一次。"
                             return
                         }
                         if parsed.designCapacity == nil {
@@ -447,59 +480,104 @@ struct ContentView: View {
             return $0.lastPathComponent > $1.lastPathComponent
         }
         lcFiles = found
+        lcImportMessage = ""
         if found.isEmpty {
             lcScanMessage = "找了一圈，没找到 Analytics- 日志文件。查过的文件夹：\(checked.joined(separator: "、"))。请先把日志文件拷贝到 LiveContainer 的文件夹里再试一次。"
         } else {
-            lcScanMessage = "找到了 \(found.count) 份，日期新的在前面，点一份就能算。带 Census 的那份没有电池数据，尽量别选它。"
+            let first = found[0]
+            lcScanMessage = "找到了 \(found.count) 份，日期新的在前面，点一份就能算（\(first.lastPathComponent)，\(fileSizeText(first))）。点下去后要读几秒，页面上会显示“正在读取…”，别急着退出。带 Census 的那份没有电池数据，尽量别选它。"
         }
     }
 
-    private func importAnalyticsFile(url: URL) {
+    /// 文件大小写成人能看懂的样子，比如 31.3 MB。
+    private func fileSizeText(_ url: URL) -> String {
+        if let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+           let size = attrs[.size] as? NSNumber {
+            let bytes = size.int64Value
+            if bytes >= 1_000_000 { return String(format: "%.1f MB", Double(bytes) / 1_000_000.0) }
+            if bytes >= 1_000 { return String(format: "%.0f KB", Double(bytes) / 1_000.0) }
+            return "\(bytes) 字节"
+        }
+        return ""
+    }
+
+    private func importAnalyticsFile(url: URL, fromLC: Bool = false) {
         // 文件名里带 Census 的那份没有电池数据，提前告诉用户，避免白算一场。
         if url.lastPathComponent.contains("Census") {
-            message = "你选的是带 Census 的那份，里面没有电池数据。请选以 Analytics- 开头、后面没有 Census 的那份，日期最新的那份。"
+            let msg = "你选的是带 Census 的那份，里面没有电池数据。请选以 Analytics- 开头、后面没有 Census 的那份，日期最新的那份。"
+            message = msg
+            if fromLC { lcImportMessage = msg }
             return
         }
-        // 沙盒外面的文件要先申请访问权限
+        // 先马上给反馈：不要等读完才有动静，否则像点了没反应。
+        // 31 MB 的文件在主线程读加解析要卡几十秒，所以读和解析都放后台线程做，
+        // 主线程只负责显示“正在读取…”，算完了再回主线程更新主页。
+        let sizeText = fileSizeText(url)
+        isImporting = true
+        importingFileName = url.lastPathComponent
+        let waitText = "正在读取 \(url.lastPathComponent)（\(sizeText)），请稍等几秒…"
+        message = waitText
+        if fromLC { lcImportMessage = waitText }
+        // 沙盒外面的文件要先申请访问权限，读完再还回去。
         let ok = url.startAccessingSecurityScopedResource()
-        defer { if ok { url.stopAccessingSecurityScopedResource() } }
-        // 先读一次；如果文件还在 iCloud 上没下载完、直接读会失败，
-        // 再用 NSFileCoordinator 协调读一次。
-        var data: Data? = try? Data(contentsOf: url)
-        if data == nil {
-            var coordinatedData: Data?
-            var coordinatedError: NSError?
-            NSFileCoordinator().coordinate(readingItemAt: url, options: [], error: &coordinatedError) { coordinatedURL in
-                coordinatedData = try? Data(contentsOf: coordinatedURL)
+        DispatchQueue.global(qos: .userInitiated).async {
+            // 先读一次；如果文件还在 iCloud 上没下载完、直接读会失败，
+            // 再用 NSFileCoordinator 协调读一次。
+            let readData: Data? = {
+                if let direct = try? Data(contentsOf: url) { return direct }
+                var coordinatedData: Data?
+                var coordinatedError: NSError?
+                NSFileCoordinator().coordinate(readingItemAt: url, options: [], error: &coordinatedError) { coordinatedURL in
+                    coordinatedData = try? Data(contentsOf: coordinatedURL)
+                }
+                return coordinatedData
+            }()
+            if ok { url.stopAccessingSecurityScopedResource() }
+            DispatchQueue.main.async {
+                self.isImporting = false
+                self.importingFileName = ""
+                guard let fileData = readData else {
+                    let msg = "读不到这个文件。可能它还在 iCloud 上没下载完，或者文件被移走了。请先在文件 App 里点一下这个文件，等它下载完（图标上没有云朵了），再回到这里重新选一次。"
+                    self.message = msg
+                    if fromLC { self.lcImportMessage = msg }
+                    return
+                }
+                if fileData.isEmpty {
+                    let msg = "这个文件是空的（0 字节），里面没有数据。请重新从“分析数据”里分享一份新的 Analytics- 日志文件。"
+                    self.message = msg
+                    if fromLC { self.lcImportMessage = msg }
+                    return
+                }
+                let (parsed, diagnostic) = AnalyticsParser.parseWithDiagnostic(data: fileData)
+                guard var fixed = parsed else {
+                    let msg = "读完了（\(sizeText)），但\(diagnostic.reason)请确认你选的是以 Analytics- 开头、日期最新的一份，不是带 Census 的那份；如果刚开分析数据不满一夜，日志里可能还没有电池数据，明早再试一次。"
+                    self.message = msg
+                    if fromLC { self.lcImportMessage = msg }
+                    return
+                }
+                if fixed.designCapacity == nil {
+                    fixed.designCapacity = defaultDesignCapacityFor14Pro
+                }
+                self.battery = fixed
+                if let h = fixed.healthPercent {
+                    let msg = "已从分析日志算出健康度：\(String(format: "%.2f%%", h))，循环次数：\(fixed.cycleCount.map { "\($0)" } ?? "未知")。"
+                    self.message = msg
+                    if fromLC {
+                        self.lcImportMessage = msg
+                        // 算出来了才关掉本页，回到主页看大数字。
+                        self.showLCFiles = false
+                    }
+                } else {
+                    let msg = "日志里找到了循环次数，但还缺容量数据，算不出健康度。请试试日期更新的一份日志。"
+                    self.message = msg
+                    if fromLC { self.lcImportMessage = msg }
+                }
+                // 顺便刷新一下当前电量
+                UIDevice.current.isBatteryMonitoringEnabled = true
+                self.batteryLevel = UIDevice.current.batteryLevel
+                self.batteryState = UIDevice.current.batteryState
             }
-            data = coordinatedData
         }
-        guard let fileData = data else {
-            message = "读不到这个文件。可能它还在 iCloud 上没下载完，或者文件被移走了。请先在文件 App 里点一下这个文件，等它下载完（图标上没有云朵了），再回到这里重新选一次。"
-            return
-        }
-        if fileData.isEmpty {
-            message = "这个文件是空的（0 字节），里面没有数据。请重新从“分析数据”里分享一份新的 Analytics- 日志文件。"
-            return
-        }
-        guard let parsed = AnalyticsParser.parse(data: fileData) else {
-            message = "这个文件里没有找到电池数据。请确认你选的是以 Analytics- 开头、日期最新的一份，不是带 Census 的那份；如果刚开分析数据不满一夜，日志里可能还没有电池数据，明早再试一次。"
-            return
-        }
-        var fixed = parsed
-        if fixed.designCapacity == nil {
-            fixed.designCapacity = defaultDesignCapacityFor14Pro
-        }
-        battery = fixed
-        if let h = fixed.healthPercent {
-            message = "已从分析日志算出健康度：\(String(format: "%.2f%%", h))，循环次数：\(fixed.cycleCount.map { "\($0)" } ?? "未知")。"
-        } else {
-            message = "日志里找到了循环次数，但还缺容量数据，算不出健康度。请试试日期更新的一份日志。"
-        }
-        // 顺便刷新一下当前电量
-        UIDevice.current.isBatteryMonitoringEnabled = true
-        batteryLevel = UIDevice.current.batteryLevel
-        batteryState = UIDevice.current.batteryState
     }
 
     // MARK: - 小组件
